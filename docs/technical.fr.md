@@ -29,6 +29,7 @@ Si aucun build n’existe, le lanceur utilise le serveur de développement.
 ## Utilisation
 
 1. Collez l’URL d’un morceau ou d’une vidéo, puis cliquez sur **Importer**.
+   Pour un original que vous possédez, utilisez **Importer un fichier audio**.
    Le traitement continue pendant que vous explorez le reste de la bibliothèque.
 2. Cliquez sur la pochette pour écouter ou sur le titre pour ouvrir son analyse.
 3. Déplacez les poignées sur la forme d’onde, ou utilisez les champs début/fin en
@@ -38,8 +39,8 @@ Si aucun build n’existe, le lanceur utilise le serveur de développement.
    répéter ce passage. Sans boucle, la lecture continue normalement.
 5. Le bouton dossier ajoute à une ou plusieurs playlists, avec création en place.
    Dans une playlist, faites glisser les morceaux ou utilisez monter/descendre.
-6. **MP3 complet** télécharge le morceau entier, même lorsqu’un passage est
-   sélectionné. Le navigateur choisit l’emplacement habituel de téléchargement.
+6. La fiche du morceau permet de choisir **MP3 320 kb/s**, **AIFF** ou **Original**.
+   Le bouton **Télécharger** récupère le morceau entier. Le choix reste mémorisé.
 7. **Afficher dans le Finder** ouvre le dossier du morceau avec son fichier
    source sélectionné.
 
@@ -111,10 +112,15 @@ bloque pas la lecture ni les BPM ; **Réessayer l'analyse** permet de la reprend
 Le modèle MTG/UPF est sous CC BY-NC-SA 4.0 pour cet usage personnel non commercial
 (attribution et licence dans `backend/models/`).
 
-L’export MP3 utilise la source locale et un encodage VBR haute qualité. Il
-n’améliore pas la qualité de la source. Le titre, l’auteur connu, la pochette et
-le BPM global arrondi sont inclus lorsqu’ils sont disponibles. Sans BPM valide,
-le fichier est exporté sans ce champ. Le nom téléchargé suit le format
+Les exports club repartent du fichier source. Le MP3 utilise un débit constant
+de 320 kb/s et l’AIFF utilise du PCM 16 bits. Les deux profils utilisent du
+44,1 kHz stéréo et atténuent les crêtes si nécessaire pour viser au plus −1 dBTP
+après encodage. Le profil **Original** conserve exactement les octets de la
+source. La fiche permet de mesurer le codec et les crêtes. Un fichier encodé
+sans perte peut provenir d’un fichier déjà compressé.
+
+Le titre, l’auteur connu, la pochette et le BPM global arrondi sont ajoutés
+aux exports MP3 et AIFF lorsqu’ils sont disponibles. Le nom téléchargé suit le format
 `nomArtiste_nomTitre_nomStyle_valeurBpmMoyen.mp3` ; les espaces et signes de
 ponctuation sont remplacés par des `_`, le BPM effectif est arrondi à une
 décimale et les valeurs inconnues sont indiquées dans le nom. Aucun extrait
@@ -122,6 +128,10 @@ audio n’est créé en V1. Dans `media/`, la source conserve son extension d’
 et reprend ce nom de base ; le fichier de lecture local porte le préfixe
 `preview_`. Ces noms sont actualisés après l’analyse et les corrections de BPM
 ou de style.
+
+**Remplacer la source par un fichier** conserve le titre, la fiche et ses
+playlists, puis relance l’analyse du nouveau fichier. Les exports créés à
+partir de l’ancienne source restent distincts.
 
 ## Titres similaires et préparation d’un set
 

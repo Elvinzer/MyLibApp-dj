@@ -42,14 +42,15 @@ def get(track_id):
     return json.loads(row['data']) if row else None
 
 
-def update(track_id, **fields):
+def update(track_id, *, identity=None, **fields):
     with db() as conn:
         row = conn.execute('SELECT data FROM tracks WHERE id=?', (track_id,)).fetchone()
         if not row:
             return
         data = json.loads(row['data'])
         data.update(fields)
-        conn.execute('UPDATE tracks SET data=? WHERE id=?', (json.dumps(data), track_id))
+        conn.execute('UPDATE tracks SET data=?, identity=COALESCE(?, identity) WHERE id=?',
+                     (json.dumps(data), identity, track_id))
     return data
 
 

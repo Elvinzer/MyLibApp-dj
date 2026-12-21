@@ -80,7 +80,7 @@ def media_source_path(track):
     candidates = sorted(path for path in folder.iterdir()
                         if path.is_file() and path.name != 'playback.m4a'
                         and not path.name.startswith('preview_')
-                        and path.suffix.lower() in {'.aac', '.flac', '.m4a', '.mp3', '.ogg', '.opus', '.wav', '.webm'}
+                        and path.suffix.lower() in {'.aac', '.aif', '.aiff', '.flac', '.m4a', '.mp3', '.ogg', '.opus', '.wav', '.webm'}
                         and usable(path))
     if extension:
         candidates = [path for path in candidates if path.suffix.lower() == extension.lower()]

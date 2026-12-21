@@ -61,6 +61,7 @@ type Track = {
   span: number[] | null;
   quality: string;
   hasCover: boolean;
+  audioRevision?: string;
   styleStatus?: string;
   styleOverride?: string | null;
   styleError?: string | null;
@@ -69,6 +70,22 @@ type Track = {
   coverUrl?: string | null;
   storeUrl?: string;
 };
+const exportFormats = {
+  mp3: "MP3 320 kb/s",
+  aiff: "AIFF 16 bits / 44,1 kHz",
+  original: "Original (sans conversion)",
+};
+type ExportFormat = keyof typeof exportFormats;
+type AudioQuality = {
+  codec: string;
+  sampleRate: number;
+  channels: number;
+  bitRate: number | null;
+  bitDepth: number | null;
+  lossless: boolean;
+  truePeak: number | null;
+};
+const localExtensions = ".wav,.aif,.aiff,.flac,.mp3,.m4a,.aac,.ogg,.opus";
 type Playlist = { id: string; name: string; tracks: string[] };
 type Analysis = {
   points: [number, number | null, number][];
@@ -95,8 +112,15 @@ const states: Record<string, string> = {
 const api = async (path: string, method = "GET", body?: unknown) => {
   const response = await apiFetch("/api" + path, {
     method,
-    headers: body ? { "Content-Type": "application/json" } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
+    headers: body
+      ? {
+          "Content-Type":
+            body instanceof File
+              ? "application/octet-stream"
+              : "application/json",
+        }
+      : undefined,
+    body: body instanceof File ? body : body ? JSON.stringify(body) : undefined,
   });
   if (!response.ok) {
     let message = "Une erreur est survenue.";
@@ -154,6 +178,20 @@ export default function Library() {
     [sort, setSort] = useState("recent"),
     [location, setLocation] = useState("library");
   const [spotifyNeeded, setSpotifyNeeded] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [exportFormat, setExportFormat] = useState<ExportFormat>("mp3");
+  const [qualityCheck, setQualityCheck] = useState<{
+    id: string;
+    value: AudioQuality;
+  } | null>(null);
+  const [measuring, setMeasuring] = useState(false);
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("mylib-export-format");
+      if (saved === "mp3" || saved === "aiff" || saved === "original")
+        setExportFormat(saved);
+    } catch {}
+  }, []);
   const [discoverySource, setDiscoverySource] = useState<string | null>(null);
   const [previewTrack, setPreviewTrack] = useState<Track | null>(null);
   const [previewDirect, setPreviewDirect] = useState(false);
@@ -202,7 +240,9 @@ export default function Library() {
       (previewTrack?.id === current ? previewTrack : undefined),
     detail = tracks.find((t) => t.id === viewTrack),
     playlist = playlists.find((p) => location === "playlist/" + p.id),
-    analysis = detail ? analysisMap[detail.id] : null;
+    analysis = detail?.analysisReady
+      ? analysisMap[detail.id + (detail.audioRevision || "")]
+      : null;
   const refresh = useCallback(async () => {
     try {
       const data = await api("/library");
@@ -290,16 +330,16 @@ export default function Library() {
     selectionRef.current = { start, end, loop, id: viewTrack };
   }, [start, end, loop, viewTrack]);
   useEffect(() => {
-    const ids = tracks
-      .filter((t) => t.analysisReady && !analysisMap[t.id])
-      .map((t) => t.id);
     let ignore = false;
-    for (const id of ids)
-      void api(`/tracks/${id}/analysis`)
+    for (const track of tracks) {
+      const key = track.id + (track.audioRevision || "");
+      if (!track.analysisReady || analysisMap[key]) continue;
+      void api(`/tracks/${track.id}/analysis`)
         .then((data) => {
-          if (!ignore) setAnalysisMap((old) => ({ ...old, [id]: data }));
+          if (!ignore) setAnalysisMap((old) => ({ ...old, [key]: data }));
         })
         .catch(() => {});
+    }
     return () => {
       ignore = true;
     };
@@ -581,25 +621,60 @@ export default function Library() {
     )
       seek(a);
   }
+  async function uploadFile(file: File | undefined, target?: Track) {
+    if (!file || uploading) return;
+    setUploading(true);
+    setError("");
+    try {
+      const params = new URLSearchParams({ name: file.name });
+      if (target) params.set("replace", target.id);
+      const result = await api(`/import/file?${params}`, "POST", file);
+      if (target && current === target.id) {
+        audio.current?.pause();
+        setCurrent(null);
+      }
+      setNotice(
+        result.duplicate
+          ? "Ce fichier est déjà dans votre bibliothèque."
+          : target
+            ? "Fichier remplacé. L’analyse reprend."
+            : "Fichier reçu. La préparation continue en arrière-plan.",
+      );
+      await refresh();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setUploading(false);
+    }
+  }
+  async function measureQuality(track: Track) {
+    setMeasuring(true);
+    setError("");
+    try {
+      const value = await api(`/tracks/${track.id}/audio-quality`);
+      setQualityCheck({ id: track.id + (track.audioRevision || ""), value });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setMeasuring(false);
+    }
+  }
   async function exportTrack(track: Track) {
     if (exporting) return;
     setExporting(track.id);
     setError("");
     try {
-      const prepared = await api(`/tracks/${track.id}/export`, "POST");
-      if (prepared.format !== "mp3" || !prepared.filename.endsWith(".mp3"))
-        throw new Error("Le fichier MP3 n’a pas pu être préparé.");
+      const path = `/tracks/${track.id}/export?format=${exportFormat}`;
+      const prepared = await api(path, "POST");
       const anchor = document.createElement("a");
-      anchor.href = `/api/tracks/${track.id}/export`;
+      anchor.href = "/api" + path;
       anchor.download = prepared.filename;
       anchor.hidden = true;
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
       setNotice(
-        track.bpm
-          ? "Téléchargement MP3 lancé, avec le BPM global et les métadonnées."
-          : "Téléchargement MP3 lancé. Aucun BPM fiable n’a été ajouté.",
+        `Téléchargement lancé. Format choisi : ${exportFormats[exportFormat]}.`,
       );
     } catch (e) {
       setError((e as Error).message);
@@ -671,7 +746,7 @@ export default function Library() {
         <FolderPlus size={18} />
       </IconButton>
       <IconButton
-        label={`Exporter ${track.title} en MP3`}
+        label={`Télécharger ${track.title} — ${exportFormats[exportFormat]}`}
         disabled={!track.mediaReady || !!exporting}
         onClick={() => void exportTrack(track)}
       >
@@ -699,9 +774,11 @@ export default function Library() {
             >
               <Activity size={16} /> Ouvrir l’analyse
             </button>
-            <a href={track.url} target="_blank" rel="noreferrer">
-              <Link2 size={16} /> Voir la source
-            </a>
+            {track.url && (
+              <a href={track.url} target="_blank" rel="noreferrer">
+                <Link2 size={16} /> Voir la source
+              </a>
+            )}
             {playlist && (
               <button
                 onClick={() => {
@@ -830,8 +907,10 @@ export default function Library() {
           >
             <div className="import-copy">
               <span className="eyebrow">UNE NOUVELLE DÉCOUVERTE ?</span>
-              <h2>Juste un lien et c'est parti</h2>
-              <p>Importez depuis YouTube, SoundCloud ou Spotify.</p>
+              <h2>Ajouter un morceau</h2>
+              <p>
+                Collez un lien ou choisissez un fichier audio sur votre Mac.
+              </p>
             </div>
             <form onSubmit={importLink} className="import-form">
               <div className="link-field">
@@ -858,8 +937,22 @@ export default function Library() {
                 </button>
               </div>
               <span className="import-hint">
-                L'audio est conservé, téléchargeable et l'app récupère les BPMs.
+                L’original est conservé et le tempo est analysé.
               </span>
+              <div className="audio-file-field">
+                <label htmlFor="local-audio">Importer un fichier audio</label>
+                <input
+                  id="local-audio"
+                  type="file"
+                  accept={localExtensions}
+                  disabled={uploading}
+                  onChange={(event) => {
+                    void uploadFile(event.target.files?.[0]);
+                    event.target.value = "";
+                  }}
+                />
+                {uploading && <span role="status">Envoi du fichier…</span>}
+              </div>
               <SpotifyConnection needed={spotifyNeeded} />
             </form>
           </section>
@@ -945,7 +1038,7 @@ export default function Library() {
                       ) : (
                         <Download size={17} />
                       )}{" "}
-                      MP3 complet
+                      Télécharger {exportFormats[exportFormat]}
                     </button>
                     <button
                       className="secondary finder-source"
@@ -964,6 +1057,84 @@ export default function Library() {
                         : "Afficher dans le Finder"}
                     </button>
                   </div>
+                  {detail.mediaReady && (
+                    <div className="audio-file-field">
+                      <label htmlFor="export-format">
+                        Format de téléchargement
+                      </label>
+                      <select
+                        id="export-format"
+                        value={exportFormat}
+                        disabled={!!exporting}
+                        onChange={(event) => {
+                          const format = event.target.value as ExportFormat;
+                          setExportFormat(format);
+                          try {
+                            localStorage.setItem("mylib-export-format", format);
+                          } catch {}
+                        }}
+                      >
+                        {Object.entries(exportFormats).map(
+                          ([format, label]) => (
+                            <option key={format} value={format}>
+                              {label}
+                            </option>
+                          ),
+                        )}
+                      </select>
+                      <label htmlFor="replacement-audio">
+                        Remplacer la source par un fichier
+                      </label>
+                      <input
+                        id="replacement-audio"
+                        type="file"
+                        accept={localExtensions}
+                        disabled={
+                          uploading ||
+                          detail.status !== "ready" ||
+                          detail.styleStatus === "pending" ||
+                          detail.styleStatus === "running"
+                        }
+                        onChange={(event) => {
+                          void uploadFile(event.target.files?.[0], detail);
+                          event.target.value = "";
+                        }}
+                      />
+                      {uploading && (
+                        <span role="status">Préparation du fichier…</span>
+                      )}
+                      <button
+                        className="secondary"
+                        disabled={measuring}
+                        onClick={() => void measureQuality(detail)}
+                      >
+                        {measuring
+                          ? "Mesure en cours…"
+                          : "Mesurer la qualité de la source"}
+                      </button>
+                      {qualityCheck?.id ===
+                        detail.id + (detail.audioRevision || "") && (
+                        <p role="status">
+                          {qualityCheck.value.codec.toUpperCase()} ·{" "}
+                          {qualityCheck.value.lossless
+                            ? "Encodage sans perte"
+                            : "Encodage avec pertes"}{" "}
+                          · {qualityCheck.value.sampleRate / 1000} kHz
+                          {qualityCheck.value.bitDepth
+                            ? ` · ${qualityCheck.value.bitDepth} bits`
+                            : ""}
+                          {qualityCheck.value.bitRate
+                            ? ` · ${Math.round(qualityCheck.value.bitRate / 1000)} kb/s`
+                            : ""}
+                          {qualityCheck.value.truePeak === null
+                            ? ""
+                            : ` · Crête ${qualityCheck.value.truePeak} dBTP`}
+                          {(qualityCheck.value.truePeak ?? -1) > 0 &&
+                            " · Risque de saturation"}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
               </section>
               <div className="analysis-grid">
@@ -1409,14 +1580,21 @@ export default function Library() {
                               {track.source}
                             </span>
                           </div>
-                          {analysisMap[track.id] ? (
+                          {track.analysisReady &&
+                          analysisMap[
+                            track.id + (track.audioRevision || "")
+                          ] ? (
                             <button
                               className="mini-wave"
                               aria-label={`Analyser ${track.title}`}
                               onClick={() => navigate("track/" + track.id)}
                             >
                               <Waveform
-                                peaks={analysisMap[track.id].peaks}
+                                peaks={
+                                  analysisMap[
+                                    track.id + (track.audioRevision || "")
+                                  ].peaks
+                                }
                                 duration={track.duration}
                               />
                             </button>
@@ -1632,7 +1810,9 @@ export default function Library() {
         }
         src={
           currentTrack?.previewUrl ||
-          (current ? `/api/tracks/${current}/media` : undefined)
+          (current
+            ? `/api/tracks/${current}/media?v=${currentTrack?.audioRevision || ""}`
+            : undefined)
         }
         preload="metadata"
         onPlay={() => setPlaying(true)}

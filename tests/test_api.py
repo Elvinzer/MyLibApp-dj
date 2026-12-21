@@ -165,7 +165,7 @@ def test_media_range_export_and_persistence(tmp_path, monkeypatch):
             prepared=c.post(f'/tracks/{tid}/export')
             assert prepared.json()=={'filename':'Test_Test_Hardcore_128.mp3','format':'mp3'}
             export=c.get(f'/tracks/{tid}/export')
-        assert (store.ROOT/'exports'/tid/'Test_Test_Hardcore_128.mp3').is_file()
+        assert (store.ROOT/'exports'/tid/'club-v1'/'original'/'mp3'/'Test_Test_Hardcore_128.mp3').is_file()
         assert export.status_code==200
         assert export.headers['content-type'].startswith('audio/mpeg')
         assert 'attachment' in export.headers['content-disposition']
@@ -201,6 +201,69 @@ def test_media_range_export_and_persistence(tmp_path, monkeypatch):
         assert p['tracks']==[]
         assert c.get(f'/tracks/{tid}/media').status_code==404
         c.delete('/playlists/'+pid)
+
+
+def test_local_source_and_club_exports(tmp_path, monkeypatch):
+    import subprocess
+    from backend.audio_quality import inspect_audio, true_peak
+    monkeypatch.setattr(store, 'ROOT', tmp_path)
+    monkeypatch.setattr(main.StyleJobs, 'start', lambda self: None)
+    monkeypatch.setattr(main.StyleJobs, 'close', lambda self: None)
+    monkeypatch.setattr(main.StyleJobs, 'schedule', lambda self, tid: None)
+    monkeypatch.setattr(main, 'analyze', lambda *args: dict(bpm=128, span=[128, 128], quality='stable'))
+
+    def fixture(name, frequency, *encoding):
+        destination = tmp_path/name
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                        f'sine=frequency={frequency}:duration=2', '-metadata', 'title=Club Test',
+                        *encoding, str(destination)], check=True)
+        return destination.read_bytes()
+
+    def ready(tid):
+        for _ in range(120):
+            entry = store.get(tid)
+            if entry['status'] == 'ready':
+                return entry
+            assert entry['status'] != 'error', entry['error']
+            time.sleep(.05)
+        raise AssertionError('The track did not finish preparing.')
+
+    with TestClient(main.app, headers={'x-mylib-token':main.TOKEN}) as client:
+        original = fixture('original.flac', 440)
+        replacement = fixture('replacement.wav', 660, '-af', 'volume=16', '-c:a', 'pcm_f32le')
+        created = client.post('/import/file', params={'name':'test.flac'}, content=original).json()
+        tid = created['track']['id']
+        path = f'/tracks/{tid}'
+        assert ready(tid)['title'] == 'Club Test'
+        assert client.post('/import/file', params={'name':'copy.flac'}, content=original).json()['duplicate']
+        assert client.get(path+'/export?format=original').content == original
+        assert client.get(path+'/audio-quality').json()['lossless']
+        for profile in ('mp3', 'aiff'):
+            response = client.get(path+'/export', params={'format':profile})
+            assert response.status_code == 200
+            output = tmp_path/('export.'+profile)
+            output.write_bytes(response.content)
+            info = inspect_audio(output)
+            assert info['sampleRate'] == 44100
+            if profile == 'mp3':
+                assert info['bitRate'] == 320000
+            else:
+                assert info['bitDepth'] == 16
+            assert true_peak(output) <= -1.0
+        pid = client.post('/playlists', json={'name':'Club'}).json()['id']
+        client.put(f'/playlists/{pid}/tracks/{tid}')
+        params = {'name':'new.wav', 'replace':tid}
+        assert client.post('/import/file', params=params, content=b'invalid').status_code == 422
+        assert client.get(path+'/export?format=original').content == original
+        assert client.post('/import/file', params=params, content=replacement).status_code == 200
+        assert ready(tid)['title'] == 'Club Test'
+        assert client.get(path+'/export?format=original').content == replacement
+        assert client.get(path+'/audio-quality').json()['truePeak'] > 0
+        protected = tmp_path/'protected.mp3'
+        protected.write_bytes(client.get(path+'/export?format=mp3').content)
+        assert true_peak(protected) <= -1.0
+        assert client.post('/import/file', params={'name':'copy.wav'}, content=replacement).json()['track']['id'] == tid
+        assert client.get('/library').json()['playlists'][0]['tracks'] == [tid]
 
 
 def test_restart_without_source_network(tmp_path, monkeypatch):

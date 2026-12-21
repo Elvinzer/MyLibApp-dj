@@ -1,5 +1,6 @@
 import concurrent.futures
 import anyio
+import hashlib
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -9,10 +10,12 @@ import secrets
 import shutil
 import socket
 import ipaddress
+import sqlite3
 import subprocess
 import threading
 import time
 import uuid
+from typing import Literal
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
@@ -22,6 +25,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from . import store, spotify
 from .audio import analyze
+from .audio_quality import LOCAL_FORMATS, LOCAL_LIMIT, encode_club, input_options, inspect_audio, true_peak
 from .styles import taxonomy, effective
 from .media_files import (export_filename, media_playback_path, media_source_path,
                           media_lock, rename_media_files)
@@ -170,6 +174,10 @@ def import_track(tid):
         if track.get('mediaReady'):
             analyze_track(tid)
             return
+        if track['source'] == 'Fichier local':
+            prepare_local(track)
+            analyze_track(tid)
+            return
         if shutil.disk_usage(store.ROOT).free < 250*1024*1024:
             raise RuntimeError('Espace disque insuffisant : libérez au moins 250 Mo.')
         store.update(tid, status='metadata', error=None)
@@ -226,6 +234,37 @@ def import_track(tid):
         analyze_track(tid)
     except Exception as exc:
         fail(tid, exc)
+
+
+def prepare_local(track):
+    tid = track['id']
+    folder = store.ROOT/'media'/tid
+    source = media_source_path(track)
+    if source is None or source.suffix not in LOCAL_FORMATS:
+        raise RuntimeError('Le fichier original est introuvable.')
+    store.update(tid, status='prepare', error=None)
+    preview = folder/'playback.partial.m4a'
+    try:
+        info, tags = prepare_original(source, preview)
+        preview.replace(folder/'playback.m4a')
+    finally:
+        preview.unlink(missing_ok=True)
+    store.update(tid, title=str(tags.get('title') or track['title'])[:200],
+                 author=str(tags.get('artist') or '')[:200], duration=info['duration'],
+                 audioSource=info, mediaReady=True, status='analyze')
+
+
+def prepare_original(source, preview):
+    try:
+        info = inspect_audio(source, LOCAL_FORMATS[source.suffix])
+        subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-xerror', '-y',
+                        *input_options(source, LOCAL_FORMATS[source.suffix]), '-map', '0:a:0',
+                        '-vn', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', str(preview)],
+                       timeout=600, check=True, capture_output=True)
+    except (ValueError, KeyError, IndexError, subprocess.SubprocessError) as exc:
+        raise RuntimeError('Impossible de préparer ce fichier audio. Vérifiez le format et l’espace disque.') from exc
+    tags = {key.lower(): value for key, value in info.pop('tags').items()}
+    return info, tags
 
 
 def analyze_track(tid):
@@ -391,6 +430,98 @@ def add(link: Link):
     return {'track':data, 'duplicate':False}
 
 
+@app.post('/import/file')
+async def upload_audio(request: Request, name: str, replace: str | None = None):
+    filename = Path(name).name
+    suffix = Path(filename).suffix.lower()
+    if suffix not in LOCAL_FORMATS:
+        raise HTTPException(415, 'Choisissez un fichier WAV, AIFF, FLAC, MP3, AAC, M4A, Ogg ou Opus.')
+    if replace is not None:
+        required(replace)
+    tid = str(uuid.uuid4())
+    temporary = store.ROOT/'tmp'/tid
+    temporary.mkdir()
+    original = temporary/('source'+suffix)
+    folder = store.ROOT/'media'/tid
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        if shutil.disk_usage(store.ROOT).free < LOCAL_LIMIT + 250*1024*1024:
+            raise HTTPException(507, 'Espace disque insuffisant pour importer un fichier.')
+        async with await anyio.open_file(original, 'wb') as file:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > LOCAL_LIMIT:
+                    raise HTTPException(413, 'Ce fichier dépasse la limite de 500 Mio.')
+                digest.update(chunk)
+                await file.write(chunk)
+        if size == 0:
+            raise HTTPException(400, 'Le fichier est vide.')
+        identity = 'local:'+digest.hexdigest()
+        if replace is not None:
+            return await anyio.to_thread.run_sync(replace_audio, replace, original, tid, identity)
+        data = dict(id=tid, url='', source='Fichier local',
+                    title=Path(filename).stem[:200] or 'Morceau local', author='', created=time.time(),
+                    status='queued', progress=None, error=None, duration=0, bpm=None,
+                    span=None, factor=1, quality='incertain', hasCover=False,
+                    mediaSource=original.name, mediaSourceExtension=suffix,
+                    mediaReady=False, analysisReady=False)
+        with store.db() as conn:
+            folder.mkdir()
+            original.replace(folder/original.name)
+            inserted = conn.execute('INSERT OR IGNORE INTO tracks VALUES (?,?,?)',
+                                    (tid, identity, json.dumps(data))).rowcount
+            if not inserted:
+                shutil.rmtree(folder)
+                row = conn.execute('SELECT data FROM tracks WHERE identity=?', (identity,)).fetchone()
+                return {'track': json.loads(row['data']), 'duplicate': True}
+        CANCEL[tid] = threading.Event()
+        POOL.submit(import_track, tid)
+        return {'track': data, 'duplicate': False}
+    finally:
+        shutil.rmtree(temporary, ignore_errors=True)
+
+
+def replace_audio(tid, original, revision, identity):
+    preview = original.parent/'preview.m4a'
+    try:
+        info, _ = prepare_original(original, preview)
+    except RuntimeError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    with media_lock(tid):
+        track = required(tid)
+        if track['status'] != 'ready' or track.get('styleStatus') in ('pending', 'running'):
+            raise HTTPException(409, 'Attendez la fin de l’analyse avant de remplacer le fichier.')
+        old_source = media_source_path(track)
+        old_preview = media_playback_path(track)
+        folder = store.ROOT/'media'/tid
+        new_source = folder/('source-'+revision+original.suffix)
+        new_preview = folder/('preview_'+revision+'.m4a')
+        try:
+            original.replace(new_source)
+            preview.replace(new_preview)
+            updated = store.update(tid, source='Fichier local',
+                                   identity=identity if not track.get('url') else None,
+                                   mediaSource=new_source.name, mediaPlayback=new_preview.name,
+                                   mediaSourceExtension=original.suffix, audioSource=info,
+                                   audioRevision=revision, sourcePeakMeasured=False,
+                                   duration=info['duration'], status='queued', analysisReady=False,
+                                   bpm=None, span=None, progress=None, error=None,
+                                   styleVersion=None, styleStatus=None, styles=[])
+        except Exception as exc:
+            new_source.unlink(missing_ok=True)
+            new_preview.unlink(missing_ok=True)
+            if isinstance(exc, sqlite3.IntegrityError):
+                raise HTTPException(409, 'Ce fichier est déjà utilisé par une autre fiche.') from exc
+            raise
+        for path in (old_source, old_preview):
+            if path:
+                path.unlink(missing_ok=True)
+        CANCEL[tid] = threading.Event()
+        POOL.submit(import_track, tid)
+        return {'track': updated, 'duplicate': False}
+
+
 @app.post('/tracks/{tid}/retry')
 def retry(tid: str):
     track = required(tid)
@@ -413,14 +544,16 @@ def cancel(tid: str):
 
 @app.delete('/tracks/{tid}')
 def delete(tid: str):
-    required(tid)
-    CANCEL.setdefault(tid, threading.Event()).set()
-    if tid in PROCESSES:
-        PROCESSES[tid].kill()
-    store.update(tid, status='deleting')
-    delete_files(tid)
-    with store.db() as conn:
-        conn.execute('DELETE FROM tracks WHERE id=?', (tid,))
+    with media_lock(tid):
+        required(tid)
+        CANCEL.setdefault(tid, threading.Event()).set()
+        process = PROCESSES.get(tid)
+        if process:
+            process.kill()
+        store.update(tid, status='deleting')
+        delete_files(tid)
+        with store.db() as conn:
+            conn.execute('DELETE FROM tracks WHERE id=?', (tid,))
     return {'ok':True}
 
 
@@ -553,39 +686,51 @@ def reveal_source(tid: str):
 
 
 @app.post('/tracks/{tid}/export')
-def prepare_export(tid: str):
-    response = POOL.submit(build_export, tid).result()
-    return {'filename': response.filename, 'format': 'mp3'}
+def prepare_export(tid: str, format: Literal['mp3', 'aiff', 'original'] = 'mp3'):
+    response = POOL.submit(build_export, tid, format).result()
+    return {'filename': response.filename, 'format': format}
 
 
 @app.get('/tracks/{tid}/export')
-def export(tid: str):
-    return POOL.submit(build_export, tid).result()
+def export(tid: str, format: Literal['mp3', 'aiff', 'original'] = 'mp3'):
+    return POOL.submit(build_export, tid, format).result()
 
 
-def build_export(tid: str):
+def build_export(tid: str, profile='mp3'):
     with media_lock(tid):
-        return _build_export_locked(tid)
+        return _build_export_locked(tid, profile)
 
 
-def _build_export_locked(tid: str):
+def _build_export_locked(tid: str, profile):
     track = required(tid)
     if not track['mediaReady']:
         raise HTTPException(409, 'Le fichier audio est encore en préparation.')
     bpm = round(track['bpm']*track['factor']) if track.get('bpm') else None
-    name = export_filename(track)
-    file = store.ROOT/'exports'/tid/name
+    folder = store.ROOT/'media'/tid
+    source = media_source_path(track)
+    if not source:
+        raise HTTPException(404, 'Fichier source absent.')
+    extension = source.suffix if profile == 'original' else '.'+profile
+    name = export_filename(track)[:-4]+extension
+    file = store.ROOT/'exports'/tid/'club-v1'/track.get('audioRevision', 'original')/profile/name
     if not file.exists():
-        folder = store.ROOT/'media'/tid
-        source = media_source_path(track)
-        if not source:
-            raise HTTPException(404, 'Fichier source absent.')
         file.parent.mkdir(parents=True, exist_ok=True)
-        temporary = file.with_suffix('.partial.mp3')
+        temporary = file.with_suffix('.partial'+extension)
         try:
-            subprocess.run(['ffmpeg','-v','error','-y','-i',str(source),'-vn','-c:a','libmp3lame','-q:a','2',str(temporary)],check=True,capture_output=True,timeout=600)
+            if profile == 'original':
+                shutil.copyfile(source, temporary)
+                temporary.replace(file)
+                return FileResponse(file, media_type='application/octet-stream', filename=name)
+            encode_club(source, temporary, profile)
             from mutagen.id3 import ID3, TIT2, TPE1, TBPM, APIC
-            tags = ID3(temporary)
+            if profile == 'aiff':
+                from mutagen.aiff import AIFF
+                audio = AIFF(temporary)
+                audio.add_tags()
+                tags = audio.tags
+            else:
+                audio = None
+                tags = ID3(temporary)
             tags.add(TIT2(encoding=3, text=track['title']))
             if track['author']:
                 tags.add(TPE1(encoding=3,text=track['author']))
@@ -593,12 +738,36 @@ def _build_export_locked(tid: str):
                 tags.add(TBPM(encoding=3,text=str(bpm)))
             if (folder/'cover.jpg').exists():
                 tags.add(APIC(encoding=3,mime='image/jpeg',type=3,desc='Cover',data=(folder/'cover.jpg').read_bytes()))
-            tags.save(temporary)
+            if audio is not None:
+                audio.save()
+            else:
+                tags.save(temporary)
             temporary.replace(file)
         except Exception:
             temporary.unlink(missing_ok=True)
             raise HTTPException(500, 'Export impossible. Vérifiez l’espace disque puis réessayez.')
-    return FileResponse(file,media_type='audio/mpeg',filename=name)
+    media_types = {'mp3': 'audio/mpeg', 'aiff': 'audio/aiff', 'original': 'application/octet-stream'}
+    return FileResponse(file, media_type=media_types[profile], filename=name)
+
+
+@app.get('/tracks/{tid}/audio-quality')
+def audio_quality(tid: str):
+    with media_lock(tid):
+        track = required(tid)
+        source = media_source_path(track) if track['mediaReady'] else None
+        if source is None:
+            raise HTTPException(404, 'Fichier source absent.')
+        if track.get('sourcePeakMeasured'):
+            return track['audioSource']
+        try:
+            info = inspect_audio(source)
+            info.pop('tags')
+            peak = true_peak(source)
+            info['truePeak'] = peak if peak != float('-inf') else None
+        except (ValueError, KeyError, IndexError, subprocess.SubprocessError) as exc:
+            raise HTTPException(422, 'Impossible de mesurer la qualité de ce fichier.') from exc
+        store.update(tid, audioSource=info, sourcePeakMeasured=True)
+        return info
 
 
 @app.post('/playlists')

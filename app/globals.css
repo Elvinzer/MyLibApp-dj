@@ -668,6 +668,20 @@ main {
 .import-form {
   flex: 0 1 440px;
 }
+.audio-file-field {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  padding-block: 10px;
+}
+.audio-file-field input,
+.audio-file-field select {
+  max-width: 100%;
+  min-height: 44px;
+}
+.audio-file-field input::file-selector-button {
+  min-height: 44px;
+}
 .link-field {
   border: 1px solid #48554e;
   background: #111714;

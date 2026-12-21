@@ -23,6 +23,8 @@ async function proxy(
     if (value) headers.set(name, value);
   }
   try {
+    const upload = req.method === "POST" && path.join("/") === "import/file";
+    const streaming = upload ? { duplex: "half" as const } : {};
     const result = await fetch(
       `${process.env.MYLIB_BACKEND}/${path.map(encodeURIComponent).join("/")}${req.nextUrl.search}`,
       {
@@ -30,7 +32,10 @@ async function proxy(
         headers,
         body: ["GET", "HEAD"].includes(req.method)
           ? undefined
-          : await req.arrayBuffer(),
+          : upload
+            ? req.body
+            : await req.arrayBuffer(),
+        ...streaming,
         cache: "no-store",
         signal: AbortSignal.timeout(660000),
       },
