@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, ExternalLink, LoaderCircle, LogOut } from "lucide-react";
 import { apiFetch } from "../lib/api-fetch";
 
@@ -12,10 +12,15 @@ type Status = {
   message: string | null;
 };
 
-async function request(path: string, method = "GET"): Promise<Status> {
+async function request(
+  path: string,
+  method = "GET",
+  signal?: AbortSignal,
+): Promise<Status> {
   const response = await apiFetch("/api/spotify/" + path, {
     method,
     cache: "no-store",
+    signal,
   });
   const data = await response.json();
   if (!response.ok)
@@ -23,30 +28,50 @@ async function request(path: string, method = "GET"): Promise<Status> {
   return data;
 }
 
-export default function SpotifyConnection({ needed }: { needed: boolean }) {
+export default function SpotifyConnection({
+  needed,
+  importing = false,
+}: {
+  needed: boolean;
+  importing?: boolean;
+}) {
   const [status, setStatus] = useState<Status | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [statusError, setStatusError] = useState("");
   const popup = useRef<Window | null>(null);
-  const refresh = useCallback(async () => {
-    try {
-      const next = await request("status");
-      setStatus(next);
-      setError("");
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }, []);
-  useEffect(() => {
-    void refresh();
-  }, [refresh, needed]);
   const pending =
     status?.status === "pending" || status?.status === "connecting";
   useEffect(() => {
-    if (!pending) return;
-    const timer = setInterval(() => void refresh(), 1000);
-    return () => clearInterval(timer);
-  }, [pending, refresh]);
+    if (busy) return;
+    const controller = new AbortController();
+    let checking = false;
+    async function refresh() {
+      if (checking) return;
+      checking = true;
+      try {
+        const next = await request("status", "GET", controller.signal);
+        if (controller.signal.aborted) return;
+        setStatus(next);
+        setStatusError("");
+      } catch {
+        if (!controller.signal.aborted) {
+          setStatus(null);
+          setStatusError("Impossible de vérifier le statut Spotify.");
+        }
+      } finally {
+        checking = false;
+      }
+    }
+    void refresh();
+    window.addEventListener("focus", refresh);
+    const timer = pending || importing ? setInterval(refresh, 1000) : undefined;
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [busy, importing, needed, pending]);
   useEffect(() => {
     if (status?.authUrl && popup.current && !popup.current.closed) {
       const destination = new URL(status.authUrl);
@@ -76,6 +101,7 @@ export default function SpotifyConnection({ needed }: { needed: boolean }) {
 
   async function disconnect() {
     setBusy(true);
+    setError("");
     try {
       setStatus(await request("disconnect", "POST"));
       setError("");
@@ -95,11 +121,13 @@ export default function SpotifyConnection({ needed }: { needed: boolean }) {
           ) : status?.connected ? (
             <CheckCircle2 size={14} aria-hidden="true" />
           ) : null}
-          {status?.connected
-            ? "Spotify connecté"
-            : pending
-              ? "Validation Spotify en attente…"
-              : "Spotify Premium"}
+          {pending
+            ? "Validation Spotify en attente…"
+            : status?.connected
+              ? "Spotify connecté"
+              : status?.status === "error"
+                ? "Session Spotify indisponible"
+                : "Spotify Premium"}
         </span>
         {status?.connected ? (
           <button
@@ -142,9 +170,9 @@ export default function SpotifyConnection({ needed }: { needed: boolean }) {
           Connexion réussie. Vous pouvez maintenant importer ce morceau.
         </p>
       )}
-      {(error || status?.message) && (
+      {(error || statusError || status?.message) && (
         <p className="spotify-error" role="alert">
-          {error || status?.message}
+          {error || statusError || status?.message}
         </p>
       )}
       {status && !status.available && (

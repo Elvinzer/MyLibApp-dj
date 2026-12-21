@@ -265,6 +265,23 @@ def test_local_source_and_club_exports(tmp_path, monkeypatch):
         assert client.post('/import/file', params={'name':'copy.wav'}, content=replacement).json()['track']['id'] == tid
         assert client.get('/library').json()['playlists'][0]['tracks'] == [tid]
 
+        failed = track()
+        link = 'https://open.spotify.com/track/0123456789012345678901'
+        store.update(failed, source='Spotify', url=link, status='error',
+                     mediaReady=False, analysisReady=False, error='Session indisponible')
+        monkeypatch.setattr(main.spotify, 'status', lambda: {'connected': False})
+        assert client.post(f'/tracks/{failed}/retry').status_code == 409
+        assert store.get(failed)['error'] == 'Session indisponible'
+        client.put(f'/playlists/{pid}/tracks/{failed}')
+        result = client.post('/import/file', params={'name':'local.flac', 'replace':failed},
+                             content=original)
+        assert result.status_code == 200
+        recovered = ready(failed)
+        assert recovered['source'] == 'Fichier local' and recovered['url'] == link
+        assert recovered['title'] == 'Club Test' and recovered['mediaReady']
+        assert client.get(f'/tracks/{failed}/export?format=original').content == original
+        assert client.get('/library').json()['playlists'][0]['tracks'] == [tid, failed]
+
 
 def test_restart_without_source_network(tmp_path, monkeypatch):
     import subprocess

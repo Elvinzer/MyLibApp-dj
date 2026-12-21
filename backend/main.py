@@ -459,7 +459,7 @@ async def upload_audio(request: Request, name: str, replace: str | None = None):
             raise HTTPException(400, 'Le fichier est vide.')
         identity = 'local:'+digest.hexdigest()
         if replace is not None:
-            return await anyio.to_thread.run_sync(replace_audio, replace, original, tid, identity)
+            return await anyio.to_thread.run_sync(replace_audio, replace, original, tid, identity, filename)
         data = dict(id=tid, url='', source='Fichier local',
                     title=Path(filename).stem[:200] or 'Morceau local', author='', created=time.time(),
                     status='queued', progress=None, error=None, duration=0, bpm=None,
@@ -482,19 +482,22 @@ async def upload_audio(request: Request, name: str, replace: str | None = None):
         shutil.rmtree(temporary, ignore_errors=True)
 
 
-def replace_audio(tid, original, revision, identity):
+def replace_audio(tid, original, revision, identity, filename):
     preview = original.parent/'preview.m4a'
     try:
-        info, _ = prepare_original(original, preview)
+        info, tags = prepare_original(original, preview)
     except RuntimeError as exc:
         raise HTTPException(422, str(exc)) from exc
     with media_lock(tid):
         track = required(tid)
-        if track['status'] != 'ready' or track.get('styleStatus') in ('pending', 'running'):
+        failed_import = (track['source'] == 'Spotify' and not track['mediaReady']
+                         and track['status'] in ('error', 'interrupted'))
+        if not failed_import and (track['status'] != 'ready' or track.get('styleStatus') in ('pending', 'running')):
             raise HTTPException(409, 'Attendez la fin de l’analyse avant de remplacer le fichier.')
         old_source = media_source_path(track)
         old_preview = media_playback_path(track)
         folder = store.ROOT/'media'/tid
+        folder.mkdir(exist_ok=True)
         new_source = folder/('source-'+revision+original.suffix)
         new_preview = folder/('preview_'+revision+'.m4a')
         try:
@@ -502,6 +505,9 @@ def replace_audio(tid, original, revision, identity):
             preview.replace(new_preview)
             updated = store.update(tid, source='Fichier local',
                                    identity=identity if not track.get('url') else None,
+                                   title=str(tags.get('title') or Path(filename).stem or 'Morceau local')[:200] if failed_import else track['title'],
+                                   author=str(tags.get('artist') or '')[:200] if failed_import else track['author'],
+                                   mediaReady=True,
                                    mediaSource=new_source.name, mediaPlayback=new_preview.name,
                                    mediaSourceExtension=original.suffix, audioSource=info,
                                    audioRevision=revision, sourcePeakMeasured=False,
@@ -524,12 +530,15 @@ def replace_audio(tid, original, revision, identity):
 
 @app.post('/tracks/{tid}/retry')
 def retry(tid: str):
-    track = required(tid)
-    if track['status'] not in ('error','interrupted'):
-        raise HTTPException(409, 'Ce traitement est déjà en cours ou terminé.')
-    CANCEL[tid] = threading.Event()
-    store.update(tid, status='queued', error=None)
-    POOL.submit(import_track,tid)
+    with media_lock(tid):
+        track = required(tid)
+        if track['status'] not in ('error','interrupted'):
+            raise HTTPException(409, 'Ce traitement est déjà en cours ou terminé.')
+        if track['source'] == 'Spotify' and not track['mediaReady'] and not spotify.status()['connected']:
+            raise HTTPException(409, 'Session Spotify indisponible. La fiche est conservée. Vous pouvez aussi y ajouter un fichier audio local.')
+        CANCEL[tid] = threading.Event()
+        store.update(tid, status='queued', error=None)
+        POOL.submit(import_track,tid)
     return {'ok':True}
 
 

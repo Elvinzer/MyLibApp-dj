@@ -953,7 +953,14 @@ export default function Library() {
                 />
                 {uploading && <span role="status">Envoi du fichier…</span>}
               </div>
-              <SpotifyConnection needed={spotifyNeeded} />
+              <SpotifyConnection
+                needed={spotifyNeeded}
+                importing={tracks.some(
+                  (track) =>
+                    track.source === "Spotify" &&
+                    activeStates.includes(track.status),
+                )}
+              />
             </form>
           </section>
           {(error || refreshError) && (
@@ -1202,6 +1209,31 @@ export default function Library() {
                           Reprendre l’analyse
                         </button>
                       )}
+                      {detail.source === "Spotify" &&
+                        !detail.mediaReady &&
+                        ["error", "interrupted"].includes(detail.status) && (
+                          <div className="audio-file-field">
+                            <label htmlFor="failed-spotify-audio">
+                              Ajouter un fichier audio à cette fiche
+                            </label>
+                            <input
+                              id="failed-spotify-audio"
+                              type="file"
+                              accept={localExtensions}
+                              disabled={uploading}
+                              onChange={(event) => {
+                                void uploadFile(
+                                  event.target.files?.[0],
+                                  detail,
+                                );
+                                event.target.value = "";
+                              }}
+                            />
+                            {uploading && (
+                              <span role="status">Préparation du fichier…</span>
+                            )}
+                          </div>
+                        )}
                     </div>
                   )}
                   <div className="wave-times">

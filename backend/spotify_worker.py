@@ -17,7 +17,7 @@ MESSAGES = {
     'timeout': 'La connexion Spotify a expiré. Relancez-la puis validez la page dans les 30 minutes.',
     'denied': 'La connexion Spotify a été refusée. Vous pouvez réessayer.',
     'port': 'Le port de connexion Spotify est occupé. Fermez l’autre connexion en cours puis réessayez.',
-    'session': 'Spotify a refusé la session. Reconnectez votre compte Premium.',
+    'session': 'MyLib n’a pas pu ouvrir la session Spotify.',
     'premium': 'Un compte Spotify Premium est nécessaire pour récupérer ce morceau.',
     'audio': 'Spotify n’a pas fourni l’audio de ce morceau. Réessayez ou reconnectez votre compte.',
 }
