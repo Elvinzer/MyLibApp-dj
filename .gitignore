@@ -29,6 +29,7 @@ backend/models/*.onnx
 .env.*
 !.env.example
 credentials*.json
+spotify-web-session.json
 spotify/
 *.sqlite
 *.sqlite-*

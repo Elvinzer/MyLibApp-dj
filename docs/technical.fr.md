@@ -231,6 +231,29 @@ les vérifications réellement exécutées et leurs limites.
 
 ## Spotify
 
+### Playlists et titres likés
+
+Dans **Spotify → Playlists et titres likés**, renseignez le Client ID d’une
+application créée dans le [Spotify Dashboard](https://developer.spotify.com/dashboard)
+avec l’accès Web API. Enregistrez `http://127.0.0.1:3000/spotify-callback` comme URI
+de redirection. Spotify autorise un autre port local avec ce chemin en PKCE.
+Pour une application Spotify personnelle, vérifiez l’accès du compte dans
+**User Management**. Cette autorisation de lecture est distincte de celle du
+moteur d’import individuel.
+
+Vos propres playlists et vos titres likés alimentent un panier commun.
+Le panier est conservé dans le navigateur pour le compte connecté. La
+déconnexion de la bibliothèque Spotify efface le panier et retire les jetons
+Web API locaux. Les fichiers restent dans MyLib.
+
+Dans le panier, choisissez sur votre Mac un fichier audio que vous êtes autorisé
+à utiliser pour chaque titre. Vous pouvez envoyer les fichiers un à un ou en
+lot. MyLib associe les fichiers aux identifiants Spotify pour repérer les titres
+déjà présents. Les fichiers choisis sont à sélectionner de nouveau après
+rechargement de la page.
+
+### Import individuel
+
 Collez un lien de morceau `open.spotify.com/track/...` dans le champ d’import.
 Les liens partagés et `intl-fr/track/...` sont acceptés ; albums et playlists ne
 sont pas importés. Connectez un compte Premium avec le bouton Spotify, puis

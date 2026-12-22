@@ -3164,3 +3164,100 @@ dialog::backdrop {
     font-size: 16px;
   }
 }
+
+.spotify-library {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.spotify-library[hidden] {
+  display: none;
+}
+.spotify-library h1,
+.spotify-library h2,
+.spotify-library p {
+  margin: 0;
+}
+.spotify-library h2 {
+  overflow-wrap: anywhere;
+}
+.spotify-setup {
+  display: grid;
+  gap: 12px;
+  max-width: 640px;
+}
+.spotify-setup button {
+  justify-self: start;
+}
+.spotify-setup details p {
+  margin: 8px 0;
+}
+.spotify-setup code {
+  overflow-wrap: anywhere;
+}
+.spotify-actions,
+.spotify-song-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.spotify-library input:not([type="checkbox"]),
+.spotify-library select {
+  max-width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  color: var(--text);
+  background: var(--surface);
+  color-scheme: dark;
+}
+.spotify-library .spotify-file {
+  max-width: 100%;
+  min-width: 0;
+}
+.spotify-library input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+.spotify-song-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.spotify-song-list li {
+  border-bottom: 1px solid var(--border);
+  padding: 8px 0;
+}
+.spotify-song,
+.spotify-song-list li > strong {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-height: 44px;
+  min-width: min(250px, 100%);
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.spotify-song-list small {
+  display: block;
+  color: var(--muted);
+  font-weight: normal;
+}
+.spotify-song-list li > a {
+  display: inline-flex;
+  align-items: center;
+  color: var(--accent);
+}
+.spotify-basket:not([hidden]) {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}

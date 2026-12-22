@@ -39,6 +39,7 @@ import Waveform from "./waveform";
 import { apiFetch } from "../lib/api-fetch";
 import { Recommendations, StyleBadge } from "./dj";
 import SpotifyConnection from "./spotify-connection";
+import SpotifyLibrary from "./spotify-library";
 import Discovery, { type Idea } from "./discovery";
 import Equalizer from "./equalizer";
 import { selectionTempo, formatTime } from "../lib/tempo.mjs";
@@ -47,6 +48,7 @@ type Track = {
   id: string;
   url: string;
   source: string;
+  spotifyIds?: string[];
   title: string;
   author: string;
   duration: number;
@@ -462,7 +464,9 @@ export default function Library() {
         .querySelector<HTMLElement>(
           target.startsWith("discover") || target === "selection"
             ? "#discovery-title"
-            : "#main",
+            : target === "spotify"
+              ? "#spotify-title"
+              : "#main",
         )
         ?.focus({ preventScroll: true }),
     );
@@ -839,6 +843,16 @@ export default function Library() {
           <Check size={19} /> Ma sélection
         </button>
         <div className="sidebar-heading">
+          <span>SPOTIFY</span>
+        </div>
+        <button
+          className={`nav-item ${location === "spotify" ? "active" : ""}`}
+          onClick={() => navigate("spotify")}
+          aria-current={location === "spotify" ? "page" : undefined}
+        >
+          <ListMusic size={19} /> Playlists et titres likés
+        </button>
+        <div className="sidebar-heading">
           <span>PLAYLISTS</span>
           <IconButton
             label="Créer une playlist"
@@ -885,15 +899,17 @@ export default function Library() {
           <span className="breadcrumb">
             Votre espace <ChevronRight size={14} />{" "}
             <strong>
-              {location === "discover"
-                ? "Titres similaires"
-                : location === "selection"
-                  ? "Ma sélection"
-                  : detail
-                    ? "Analyse du morceau"
-                    : playlist
-                      ? "Playlist"
-                      : "Bibliothèque"}
+              {location === "spotify"
+                ? "Spotify"
+                : location === "discover"
+                  ? "Titres similaires"
+                  : location === "selection"
+                    ? "Ma sélection"
+                    : detail
+                      ? "Analyse du morceau"
+                      : playlist
+                        ? "Playlist"
+                        : "Bibliothèque"}
             </strong>
           </span>
           <span className="local-badge">
@@ -903,7 +919,11 @@ export default function Library() {
         <main id="main" tabIndex={-1}>
           <section
             className="import-card"
-            hidden={location === "discover" || location === "selection"}
+            hidden={
+              location === "discover" ||
+              location === "selection" ||
+              location === "spotify"
+            }
           >
             <div className="import-copy">
               <span className="eyebrow">UNE NOUVELLE DÉCOUVERTE ?</span>
@@ -980,6 +1000,11 @@ export default function Library() {
               </IconButton>
             </div>
           )}
+          <SpotifyLibrary
+            visible={location === "spotify"}
+            localTracks={tracks}
+            refresh={refresh}
+          />
           <Discovery
             visible={location === "discover" || location === "selection"}
             selectionMode={location === "selection"}
@@ -993,7 +1018,8 @@ export default function Library() {
             refresh={refresh}
             navigate={navigate}
           />
-          {location === "discover" ||
+          {location === "spotify" ||
+          location === "discover" ||
           location === "selection" ? null : detail ? (
             <>
               <button

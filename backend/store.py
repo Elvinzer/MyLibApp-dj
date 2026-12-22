@@ -13,6 +13,8 @@ def init():
     with db() as conn:
         conn.executescript('''
         CREATE TABLE IF NOT EXISTS tracks(id TEXT PRIMARY KEY, identity TEXT UNIQUE NOT NULL, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS spotify_files(spotify_id TEXT PRIMARY KEY,
+          track TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS playlists(id TEXT PRIMARY KEY, name TEXT NOT NULL, created REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS discovery_selection(key TEXT PRIMARY KEY, data TEXT NOT NULL, created REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS discovery_undo(id TEXT PRIMARY KEY, data TEXT NOT NULL, created REAL NOT NULL);

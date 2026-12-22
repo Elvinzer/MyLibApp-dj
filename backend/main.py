@@ -32,6 +32,7 @@ from .media_files import (export_filename, media_playback_path, media_source_pat
 from .style_jobs import StyleJobs
 from .recommendations import rank, valid_bpm
 from .discovery import router as discovery_router
+from .spotify_library import router as spotify_library_router, TRACK_ID as SPOTIFY_TRACK_ID
 
 TOKEN = os.environ.get('MYLIB_TOKEN', secrets.token_hex(32))
 POOL = concurrent.futures.ThreadPoolExecutor(max_workers=1)
@@ -325,6 +326,7 @@ async def lifespan(app):
 
 app = FastAPI(lifespan=lifespan)
 app.include_router(discovery_router)
+app.include_router(spotify_library_router)
 
 
 @app.middleware('http')
@@ -382,7 +384,26 @@ def library():
         playlists = [dict(p) for p in conn.execute('SELECT * FROM playlists ORDER BY created')]
         for playlist in playlists:
             playlist['tracks'] = [r['track'] for r in conn.execute('SELECT track FROM playlist_tracks WHERE playlist=? ORDER BY position', (playlist['id'],))]
-    return {'tracks':[t for t in store.tracks() if t['status'] != 'deleting'], 'playlists':playlists}
+        associations = {}
+        for row in conn.execute('SELECT spotify_id, track FROM spotify_files'):
+            associations.setdefault(row['track'], []).append(row['spotify_id'])
+        tracks = [json.loads(row['data']) for row in conn.execute('SELECT data FROM tracks')]
+    visible = []
+    for track in tracks:
+        if track['status'] != 'deleting':
+            if track['id'] in associations:
+                track['spotifyIds'] = associations[track['id']]
+            visible.append(track)
+    return {'tracks': visible, 'playlists': playlists}
+
+
+def spotify_file(conn, spotify_id):
+    row = conn.execute('''
+        SELECT data FROM tracks WHERE identity=?
+        OR id=(SELECT track FROM spotify_files WHERE spotify_id=?)
+        ORDER BY identity=? DESC LIMIT 1
+    ''', ('spotify:' + spotify_id, spotify_id, 'spotify:' + spotify_id)).fetchone()
+    return json.loads(row['data']) if row else None
 
 
 @app.get('/spotify/status')
@@ -419,6 +440,11 @@ def add(link: Link):
     tid = str(uuid.uuid4())
     data = dict(id=tid, url=url, source=source, title='Récupération du morceau…', author='', duration=0, created=time.time(), status='queued', progress=None, error=None, mediaReady=False, analysisReady=False, factor=1, bpm=None, span=None, quality='incertain', hasCover=False)
     with store.db() as conn:
+        if source == 'Spotify':
+            conn.execute('BEGIN IMMEDIATE')
+            linked = spotify_file(conn, identity.split(':', 1)[1])
+            if linked:
+                return {'track': linked, 'duplicate': True}
         existing = conn.execute('SELECT data FROM tracks WHERE identity=? OR json_extract(data,\'$.url\')=?', (identity, url)).fetchone()
         if existing:
             return {'track':json.loads(existing['data']), 'duplicate':True}
@@ -431,7 +457,9 @@ def add(link: Link):
 
 
 @app.post('/import/file')
-async def upload_audio(request: Request, name: str, replace: str | None = None):
+async def upload_audio(request: Request, name: str, replace: str | None = None, spotify_id: str | None = None):
+    if spotify_id is not None and (replace is not None or not SPOTIFY_TRACK_ID.fullmatch(spotify_id)):
+        raise HTTPException(400, 'Association Spotify invalide.')
     filename = Path(name).name
     suffix = Path(filename).suffix.lower()
     if suffix not in LOCAL_FORMATS:
@@ -467,6 +495,11 @@ async def upload_audio(request: Request, name: str, replace: str | None = None):
                     mediaSource=original.name, mediaSourceExtension=suffix,
                     mediaReady=False, analysisReady=False)
         with store.db() as conn:
+            if spotify_id:
+                conn.execute('BEGIN IMMEDIATE')
+                linked = spotify_file(conn, spotify_id)
+                if linked:
+                    return {'track': linked, 'duplicate': True}
             folder.mkdir()
             original.replace(folder/original.name)
             inserted = conn.execute('INSERT OR IGNORE INTO tracks VALUES (?,?,?)',
@@ -474,7 +507,11 @@ async def upload_audio(request: Request, name: str, replace: str | None = None):
             if not inserted:
                 shutil.rmtree(folder)
                 row = conn.execute('SELECT data FROM tracks WHERE identity=?', (identity,)).fetchone()
-                return {'track': json.loads(row['data']), 'duplicate': True}
+                data = json.loads(row['data'])
+            if spotify_id:
+                conn.execute('INSERT INTO spotify_files VALUES (?,?)', (spotify_id, data['id']))
+        if not inserted:
+            return {'track': data, 'duplicate': True}
         CANCEL[tid] = threading.Event()
         POOL.submit(import_track, tid)
         return {'track': data, 'duplicate': False}
